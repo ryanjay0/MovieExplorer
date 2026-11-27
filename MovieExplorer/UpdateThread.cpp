@@ -85,6 +85,8 @@ UINT CALLBACK UpdateThread(void *pParam)
 
 		foreach (servicesInUse, strServ)
 		{
+			if (bRateLimited)
+				break;
 			ClearInfo(&info);
 
 			if (strServ == _T("tmdb.org"))
@@ -117,7 +119,10 @@ UINT CALLBACK UpdateThread(void *pParam)
 				RString strCacheFile = GetCacheFileName(strCacheDir, strServ, strID, nSeason, nEpisode);
 				bool bCacheRead = (xmlFile.Read(strCacheFile + _T(".xml")) != 0);
 				if (!bCacheRead && nSeason >= 0 && nEpisode >= 0)
-					bCacheRead = (xmlFile.Read(strCacheDir + _T("\\") + strServ + _T("\\") + strID + _T(".xml")) != 0);
+				{
+					strCacheFile = strCacheDir + _T("\\") + strServ + _T("\\") + strID;
+					bCacheRead = (xmlFile.Read(strCacheFile + _T(".xml")) != 0);
+				}
 				if (bCacheRead)
 				{
 					pInfoTag = xmlFile.GetRootTag()->GetChild(_T("MovieInfo"));
@@ -128,6 +133,34 @@ UINT CALLBACK UpdateThread(void *pParam)
 						if (timestamp >= minTime)
 						{
 							TagToInfo(pInfoTag, &info);
+
+							if (strServ == _T("tmdb.org") && !info.bOMDbRatingsFetched &&
+								!strOMDbAPIKey.IsEmpty() && !bRateLimited)
+							{
+								bool bHasIMDbID = info.strIMDbID.GetLength() >= 2 && info.strIMDbID.Left(2) == _T("tt");
+								if (!bHasIMDbID && mov.strIMDbID.GetLength() >= 2 && mov.strIMDbID.Left(2) == _T("tt"))
+								{
+									info.strIMDbID = mov.strIMDbID;
+									bHasIMDbID = true;
+								}
+								if (bHasIMDbID)
+								{
+									DWORD omdbResult = TMDBFetchRatingsFromOMDb(&info, strOMDbAPIKey, pUsage);
+									if (omdbResult == DBI_STATUS_UPDATED || omdbResult == DBI_STATUS_UNKNOWN)
+									{
+										info.bOMDbRatingsFetched = true;
+										info.timestamp = GetSystemTime();
+										xmlFile.GetRootTag()->RemoveAllChildren();
+										InfoToTag(&info, xmlFile.GetRootTag()->AddChild(_T("MovieInfo")));
+										VERIFY(xmlFile.Write(strCacheFile + _T(".xml")));
+									}
+									else if (omdbResult == DBI_STATUS_RATELIMITED)
+									{
+										bRateLimited = true;
+										LOG(_T("OMDb API rate limit reached while fetching ratings. Stopping web updates.\n"));
+									}
+								}
+							}
 
 							RString strPosterID = info.strID.IsEmpty() ? strID : info.strID;
 							if (nSeason >= 0 && nEpisode >= 0 && !info.strEpisodeID.IsEmpty())

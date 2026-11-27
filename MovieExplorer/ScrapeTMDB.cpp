@@ -33,6 +33,26 @@ static RString TMDBImageURL(RString strPath, const TCHAR *size)
 	return _T("https://image.tmdb.org/t/p/") + RString(size) + strPath;
 }
 
+static RString TMDBNormalizeTitle(RString strTitle)
+{
+	RString strResult;
+	for (INT_PTR i = 0; i < strTitle.GetLength(); ++i)
+	{
+		TCHAR ch = strTitle[i];
+		if (ch == _T('\''))
+			continue;
+		if ((ch >= 33 && ch <= 47) || (ch >= 58 && ch <= 64) ||
+			(ch >= 91 && ch <= 96) || (ch >= 123 && ch <= 126))
+			ch = _T(' ');
+		TCHAR sz[2] = { ch, 0 };
+		strResult += sz;
+	}
+	strResult.MakeLower();
+	while (strResult.Replace(_T("  "), _T(" ")));
+	strResult.Trim();
+	return strResult;
+}
+
 static int TMDBPickBestResult(JsonDoc &doc, RString strSearchTitle, RString strSearchYear, BYTE bType, bool bIsTV, RString &strBestID)
 {
 	int resultsIdx = doc.FindKey(doc.RootIdx(), L"results");
@@ -42,9 +62,12 @@ static int TMDBPickBestResult(JsonDoc &doc, RString strSearchTitle, RString strS
 	if (count == 0) return 0;
 
 	strBestID.Empty();
+	int nBestTitleScore = -1;
+	int nBestYearScore = -1;
 	int nBestScore = -1;
-	RString strLowerSearch = strSearchTitle;
-	strLowerSearch.MakeLower();
+	RString strLowerSearch = TMDBNormalizeTitle(strSearchTitle);
+	if (strLowerSearch.IsEmpty()) return 0;
+	RString strSearchPhrase = _T(" ") + strLowerSearch + _T(" ");
 
 	for (int i = 0; i < count; i++)
 	{
@@ -59,16 +82,18 @@ static int TMDBPickBestResult(JsonDoc &doc, RString strSearchTitle, RString strS
 		int nID = doc.NGetInt(itemIdx, L"id", 0);
 		double dVote = doc.NGetDbl(itemIdx, L"vote_average", 0);
 		double dPop = doc.NGetDbl(itemIdx, L"popularity", 0);
+		if (nID <= 0 || strTitle.IsEmpty()) continue;
 
-		RString strLowerTitle = strTitle;
-		strLowerTitle.MakeLower();
+		RString strLowerTitle = TMDBNormalizeTitle(strTitle);
+		bool bExactTitle = (strLowerTitle == strLowerSearch);
+		RString strTitlePhrase = _T(" ") + strLowerTitle + _T(" ");
+		bool bContainsTitle = (strTitlePhrase.Find(strSearchPhrase) >= 0);
+		bool bShortTitle = (strLowerSearch.GetLength() < 3);
+		if (!bExactTitle && (!bContainsTitle || bShortTitle)) continue;
 
+		int nTitleScore = bExactTitle ? 2 : 1;
+		int nYearScore = 0;
 		int nScore = 0;
-
-		if (_tcsicmp(strTitle, strSearchTitle) == 0)
-			nScore += 100;
-		else if (strLowerTitle.Find(strLowerSearch) >= 0)
-			nScore += 50;
 
 		if (!strSearchYear.IsEmpty())
 		{
@@ -79,7 +104,7 @@ static int TMDBPickBestResult(JsonDoc &doc, RString strSearchTitle, RString strS
 			else
 				strYear = strDate;
 			if (strYear == strSearchYear)
-				nScore += 30;
+				nYearScore = 1;
 		}
 
 		if (bType == DB_TYPE_TV && bIsTV)
@@ -90,8 +115,13 @@ static int TMDBPickBestResult(JsonDoc &doc, RString strSearchTitle, RString strS
 		nScore += (int)(dVote > 0 ? dVote : 0);
 		nScore += (int)(dPop > 0 ? dPop / 10 : 0);
 
-		if (nScore > nBestScore)
+		bool bBetter = nTitleScore > nBestTitleScore ||
+			(nTitleScore == nBestTitleScore && nYearScore > nBestYearScore) ||
+			(nTitleScore == nBestTitleScore && nYearScore == nBestYearScore && nScore > nBestScore);
+		if (bBetter)
 		{
+			nBestTitleScore = nTitleScore;
+			nBestYearScore = nYearScore;
 			nBestScore = nScore;
 			strBestID = NumberToString(nID);
 		}
@@ -471,10 +501,10 @@ static void TMDBFetchSeason(RString strAPIKey, RString strSeriesID, DBINFO *pInf
 	TMDBParseSeason(doc, pInfo, pSeriesCache, strSeriesID);
 }
 
-static DWORD TMDBFetchRatingsFromOMDb(DBINFO *pInfo, RString strOMDbAPIKey, OMDbUsageTracker *pUsage)
+DWORD TMDBFetchRatingsFromOMDb(DBINFO *pInfo, RString strOMDbAPIKey, OMDbUsageTracker *pUsage)
 {
-	if (pInfo->strIMDbID.IsEmpty()) return DBI_STATUS_UNKNOWN;
-	if (pInfo->strIMDbID.Left(2) != _T("tt")) return DBI_STATUS_UNKNOWN;
+	if (pInfo->strIMDbID.GetLength() < 2 || pInfo->strIMDbID.Left(2) != _T("tt"))
+		return DBI_STATUS_UNKNOWN;
 	if (pUsage && !pUsage->RequestAllowed()) return DBI_STATUS_RATELIMITED;
 
 	RString strURL = _T("https://www.omdbapi.com/?apikey=") + strOMDbAPIKey +
@@ -498,7 +528,10 @@ static DWORD TMDBFetchRatingsFromOMDb(DBINFO *pInfo, RString strOMDbAPIKey, OMDb
 		RString strError = root.GetAttribute(_T("error"));
 		if (strError.FindNoCase(_T("limit")) >= 0)
 			return DBI_STATUS_RATELIMITED;
-		return DBI_STATUS_UNKNOWN;
+		if (strError.FindNoCase(_T("not found")) >= 0 ||
+			strError.FindNoCase(_T("incorrect imdb id")) >= 0)
+			return DBI_STATUS_UNKNOWN;
+		return DBI_STATUS_SCRAPEERROR;
 	}
 
 	const RArray<RXMLElem2*> &children = root.GetChildren();
@@ -621,6 +654,7 @@ DWORD ScrapeTMDB(DBINFO *pInfo, RString strTMDBAPIKey, RString strOMDbAPIKey,
 	if (!TMDBRequest(strURL, doc))
 		return DBI_STATUS_CONNERROR;
 
+	pInfo->bType = bIsTV ? DB_TYPE_TV : DB_TYPE_MOVIE;
 	TMDBParseMovieDetails(doc, pInfo, bIsTV);
 	TMDBParseCredits(doc, pInfo);
 

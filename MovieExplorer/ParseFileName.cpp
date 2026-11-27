@@ -3,6 +3,26 @@
 
 static bool IsDigit(TCHAR ch) { return ch >= _T('0') && ch <= _T('9'); }
 
+static bool IsDescriptorSeparator(TCHAR ch)
+{
+	return ch == _T(' ') || ch == _T('-') || ch == _T(':');
+}
+
+static INT_PTR FindDescriptor(RString_ strTitle, RString_ strDescriptor)
+{
+	INT_PTR nPos = 0;
+	while ((nPos = strTitle.FindNoCase(strDescriptor, nPos)) >= 0)
+	{
+		INT_PTR nEnd = nPos + strDescriptor.GetLength();
+		bool bValidStart = nPos > 0 && IsDescriptorSeparator(strTitle[nPos - 1]);
+		bool bValidEnd = nEnd == strTitle.GetLength() || IsDescriptorSeparator(strTitle[nEnd]);
+		if (bValidStart && bValidEnd)
+			return nPos;
+		++nPos;
+	}
+	return -1;
+}
+
 void ParseFileName(RString_ strFileName, RString_ strFullPath, RString &strTitle, RString &strYear, INT_PTR &nSeason, INT_PTR &nEpisode, RString &strAirDate, BYTE &bType)
 {
 	INT_PTR m, n;
@@ -334,7 +354,7 @@ void ParseFileName(RString_ strFileName, RString_ strFullPath, RString &strTitle
 		_T("shout"), _T("rarbg"), _T("tgx"), _T("yts"), _T("publichd") };
 	foreach(strDescriptors, strD)
 	{
-		m = strTitle.FindNoCase(strD, 0);
+		m = FindDescriptor(strTitle, strD);
 		if (m > 0)
 			strTitle = strTitle.Left(m);
 	}

@@ -173,12 +173,16 @@ void TagToInfo(RXMLTag *pTag, DBINFO *pInfo)
 	pInfo->fRatingMax = StringToFloat(pTag->GetChildContent(_T("RatingMax")));
 	pInfo->nVotes = StringToNumber(pTag->GetChildContent(_T("Votes")));
 	pInfo->nMetascore = StringToNumber(pTag->GetChildContent(_T("Metascore")));
-	pInfo->nSeason = StringToNumber(pTag->GetChildContent(_T("Season")));
-	pInfo->nEpisode = StringToNumber(pTag->GetChildContent(_T("Episode")));
+	if (pTag->GetChild(_T("Season")))
+		pInfo->nSeason = StringToNumber(pTag->GetChildContent(_T("Season")));
+	if (pTag->GetChild(_T("Episode")))
+		pInfo->nEpisode = StringToNumber(pTag->GetChildContent(_T("Episode")));
 	pInfo->strEpisodeName = pTag->GetChildContent(_T("EpisodeName"));
 	pInfo->strEpisodeID = pTag->GetChildContent(_T("EpisodeID"));
 	pInfo->strAirDate = pTag->GetChildContent(_T("AirDate"));
 	pInfo->bType = (BYTE)StringToNumber(pTag->GetChildContent(_T("Type")));
+	if (pInfo->bType == DB_TYPE_UNKNOWN && !pInfo->strTitle.IsEmpty())
+		pInfo->bType = IsTVEpisode(pInfo) ? DB_TYPE_TV : DB_TYPE_MOVIE;
 	for (int i = 0; i < DBI_STAR_NUMBER; i++)
 		pInfo->strActorId[i] = pTag->GetChildContent(_T("ActorId") + NumberToString(i));
 	if (pTag->GetChild(_T("IMDbID")))
@@ -187,6 +191,16 @@ void TagToInfo(RXMLTag *pTag, DBINFO *pInfo)
 		pInfo->fIMDbRating = StringToFloat(pTag->GetChildContent(_T("IMDbRating")));
 		pInfo->fIMDbRatingMax = StringToFloat(pTag->GetChildContent(_T("IMDbRatingMax")));
 		pInfo->nIMDbVotes = StringToNumber(pTag->GetChildContent(_T("IMDbVotes")));
+	}
+	bool bIMDbSource = pInfo->strID.GetLength() >= 2 && pInfo->strID.Left(2) == _T("tt");
+	if (bIMDbSource && pInfo->fIMDbRating == 0.0f &&
+		(pInfo->fRating != 0.0f || pInfo->nVotes != 0))
+	{
+		if (pInfo->strIMDbID.IsEmpty())
+			pInfo->strIMDbID = pInfo->strID;
+		pInfo->fIMDbRating = pInfo->fRating;
+		pInfo->fIMDbRatingMax = pInfo->fRatingMax;
+		pInfo->nIMDbVotes = pInfo->nVotes;
 	}
 	pInfo->bOMDbRatingsFetched = StringToNumber(pTag->GetChildContent(_T("OMDbRatingsFetched"))) != 0;
 	pInfo->timestamp = (UINT64)StringToNumber64(pTag->GetChildContent(_T("Timestamp")));
@@ -865,12 +879,22 @@ void CDatabase::Update()
 	m_seriesDedup.searchToID.clear();
 	m_usageTracker.Load(GETPREFSTR(_T("Database"), _T("CacheDirectory")));
 	LOG(_T("OMDb API usage today: ") + NumberToString(m_usageTracker.GetCount()) + _T("/") + NumberToString(m_usageTracker.GetLimit()) + _T(".\n"));
+	RString strOnlyUse = GETPREFSTR(_T("InfoService"), _T("OnlyUse"));
+	bool bUseTMDB = !GETPREFSTR(_T("TMDBAPIKey")).IsEmpty() &&
+		(strOnlyUse.IsEmpty() || strOnlyUse == _T("tmdb.org"));
+	bool bCheckOMDbRatings = bUseTMDB && !GETPREFSTR(_T("OMDbAPIKey")).IsEmpty();
 	m_updateMovies.SetSize(0);
 	foreach (m_categories, cat)
 		foreach (cat.directories, dir)
 			foreach (dir.movies, mov)
-				if (!mov.bUpdated)
+			{
+				bool bHasIMDbID = mov.strIMDbID.GetLength() >= 2 && mov.strIMDbID.Left(2) == _T("tt");
+				bool bTMDBFailed = mov.strTMDBID == _T("unknown") || mov.strTMDBID == _T("connError") ||
+					mov.strTMDBID == _T("scrapeError") || mov.strTMDBID == _T("rateLimited");
+				if (!mov.bUpdated || (bCheckOMDbRatings && !mov.bOMDbRatingsFetched &&
+					bHasIMDbID && !bTMDBFailed))
 					m_updateMovies.Add(&mov);
+			}
 
 	m_nTotalUpdates = m_updateMovies;
 	m_nUpdatesFromWeb = 0;
@@ -1038,8 +1062,16 @@ float scoreDiff(DBMOVIE *pMov)
 		return(pMov->fRating - ((float)pMov->nMetascore / 10.0));
 	}
 	else
+	{
 		return(0);
+	}
 }
+
+static float GetEffectiveRating(const DBMOVIE *pMov)
+{
+	return pMov->fIMDbRating != 0.0f ? pMov->fIMDbRating : pMov->fRating;
+}
+
 void CDatabase::Filter()
 {
 	m_movies.SetSize(0);
@@ -1247,7 +1279,7 @@ void CDatabase::Filter()
 
 						foreach (*pAddTo, pMov, i)
 						{
-							if (mov.fRating == pMov->fRating)
+							if (GetEffectiveRating(&mov) == GetEffectiveRating(pMov))
 							{
 								str2 = (pMov->strTitle.IsEmpty() ? pMov->strFileName : pMov->strTitle);
 								str2.MakeLower();
@@ -1255,7 +1287,7 @@ void CDatabase::Filter()
 								if (_tcsicmp(str1, str2) < 0)
 									{pAddTo->InsertAt(i, &mov); bInserted = true; break;}
 							}
-							else if (mov.fRating < pMov->fRating)
+							else if (GetEffectiveRating(&mov) < GetEffectiveRating(pMov))
 								{pAddTo->InsertAt(i, &mov); bInserted = true; break;}
 						}
 
@@ -1272,7 +1304,7 @@ void CDatabase::Filter()
 
 						foreach (*pAddTo, pMov, i)
 						{
-							if (mov.fRating == pMov->fRating)
+							if (GetEffectiveRating(&mov) == GetEffectiveRating(pMov))
 							{
 								str2 = (pMov->strTitle.IsEmpty() ? pMov->strFileName : pMov->strTitle);
 								str2.MakeLower();
@@ -1280,7 +1312,7 @@ void CDatabase::Filter()
 								if (_tcsicmp(str1, str2) < 0)
 									{pAddTo->InsertAt(i, &mov); bInserted = true; break;}
 							}
-							else if (mov.fRating > pMov->fRating)
+							else if (GetEffectiveRating(&mov) > GetEffectiveRating(pMov))
 								{pAddTo->InsertAt(i, &mov); bInserted = true; break;}
 						}
 

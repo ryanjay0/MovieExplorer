@@ -274,7 +274,7 @@ void CListView::OnLButtonDown(DWORD keys, short x, short y)
 
 	foreach (m_links, link)
 	{
-		if (PtInRect(&link.rc, x, y))
+		if (!link.strURL.IsEmpty() && PtInRect(&link.rc, x, y))
 			ShellExecute(NULL, NULL, link.strURL, NULL, NULL, SW_SHOW);
 	}
 }
@@ -1187,18 +1187,18 @@ void CListView::Draw()
 			SelectObject(m_mdc, hPrevFont);
 
 			LINK *pLink = m_links.AddNew();
-			if (IsValidId(mov.strIMDbID))
+			if (bUseIMDb)
 			{
 				pLink->strText = _T("IMDb");
-				pLink->strURL = _T("http://www.imdb.com/title/") + mov.strIMDbID + _T("/");
-			}
-			else if (IsValidId(mov.strTMDBID))
-			{
-				pLink->strText = _T("TMDB");
-				pLink->strURL = _T("https://www.themoviedb.org/movie/") + mov.strTMDBID;
+				if (IsValidId(mov.strIMDbID))
+					pLink->strURL = _T("http://www.imdb.com/title/") + mov.strIMDbID + _T("/");
 			}
 			else
-				ASSERT(false);
+			{
+				pLink->strText = _T("TMDB");
+				if (IsValidId(mov.strTMDBID))
+					pLink->strURL = _T("https://www.themoviedb.org/movie/") + mov.strTMDBID;
+			}
 			hPrevFont = (HFONT)SelectObject(m_mdc, m_fntText);
 			GetTextExtentPoint32(m_mdc, pLink->strText , &sz);
 			pLink->rc.x = x - sz.cx;
